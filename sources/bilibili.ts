@@ -104,7 +104,7 @@ export async function searchBilibiliItems(
 /** Resolve a bilibili BV url into direct DASH video+audio urls (720p prefer) */
 export async function resolveBili(videoUrl: string): Promise<{ videoUrl: string; audioUrl: string } | null> {
   const proc = Bun.spawn(
-    ["yt-dlp", videoUrl, "-f", "bv*[height<=1080]+ba/bv*+ba/best", "--no-playlist", "--no-warnings", "--get-url"],
+    ["yt-dlp", videoUrl, "-f", "bv*[height<=720]+ba/bv*+ba/best", "--no-playlist", "--no-warnings", "--get-url"],
     { stdout: "pipe", stderr: "pipe", env: { ...process.env, LC_ALL: "C.UTF-8" } },
   );
   const timer = setTimeout(() => proc.kill(), 45_000);

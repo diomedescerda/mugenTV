@@ -126,14 +126,16 @@ export function pickLocalRandom(): MediaItem | null {
 
 export function localItem(file: string): MediaItem {
   const info = cache[file];
+  // NOTE: inputArgs split — [before -i] are true input options, [after -i] are output options (maps)
   const inputArgs: string[] = ["-hide_banner", "-loglevel", "warning"];
+  const outputArgs: string[] = [];
   if (info?.jpnAudioIdx != null) {
-    inputArgs.push("-map", `0:${info.jpnAudioIdx}`);
+    outputArgs.push("-map", `0:${info.jpnAudioIdx}`);
   } else {
     // Fall back to language metadata selector at play time
-    inputArgs.push("-map", "0:a:m:language:jpn");
+    outputArgs.push("-map", "0:a:m:language:jpn");
   }
-  inputArgs.push("-sn"); // hard-block subtitles in broadcast
+  outputArgs.push("-sn"); // hard-block subtitles in broadcast
   return {
     id: `local:${file}`,
     source: "local",
@@ -142,6 +144,7 @@ export function localItem(file: string): MediaItem {
     url: file,
     duration: info?.duration ?? undefined,
     inputArgs,
+    outputArgs,
   };
 }
 
@@ -149,6 +152,10 @@ export function pickLocalRandomFrom(filter: (f: string) => boolean): MediaItem |
   const pool = libraryFiles.filter(filter);
   if (!pool.length) return null;
   return localItem(pool[Math.floor(Math.random() * pool.length)]);
+}
+
+export function libraryList() {
+  return libraryFiles;
 }
 
 export function librarySize() {

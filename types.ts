@@ -21,6 +21,8 @@ export interface MediaItem {
   reason?: string;
   /** ffmpeg input options needed to open/play this item */
   inputArgs: string[];
+  /** ffmpeg output options (maps etc.) applied after -i */
+  outputArgs?: string[];
   /** Audio-only source? */
   audioOnly?: boolean;
   /** True when it's a live stream (duration unknown, never ends) */

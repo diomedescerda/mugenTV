@@ -92,7 +92,9 @@ export async function searchYouTube(opts: SearchOpts): Promise<MediaItem[]> {
 
 /** Resolve a single youtube/bilibili/etc URL into a direct ffmpeg-playable URL + metadata */
 export async function resolveUrl(url: string): Promise<{ mediaUrl: string; title?: string; duration?: number; isLive?: boolean } | null> {
-  const { out, code } = await run([url, "-f", "best[height<=1080]/best", "--no-warnings", "--get-url", "--print", "%(title)s|%(duration)s|%(is_live)s"], 30_000);
+  // prefer m3u8 hls variant (229=avc1@240p m3u8) then progressive 18, then generic
+  const fmt = process.env.MUGEN_YT_FMT || "229+140/18/bv*[height<=720][vcodec^=avc1]+ba[acodec^=mp4a]/bv*+ba/best";
+  const { out, code } = await run([url, "-f", fmt, "--no-playlist", "--no-warnings", "--get-url", "--print", "%(title)s|%(duration)s|%(is_live)s"], 30_000);
   if (code !== 0) return null;
   const direct = out.split("\n").find((l) => l.startsWith("http"));
   if (!direct) return null;
