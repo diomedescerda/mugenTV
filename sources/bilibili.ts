@@ -2,94 +2,117 @@ import type { MediaItem } from "../types";
 import { looksJapanese } from "./youtube";
 
 // ---------------------------------------------------------------
-// Bilibili source via yt-dlp (bilisearch). Japanese-only audio filter.
+// Bilibili source. Search via native API (yt-dlp's search gets 412),
+// stream resolution via yt-dlp. Japanese-only audio filter.
 // ---------------------------------------------------------------
 
-// Mandarin/Cantonese DUB & audio re-creation markers (content we must REJECT)
-const DUB_RE = /国语|中配|普通话|粤语|粤配|配音版|解说|reaction|英语|Eng Dub|英語吹替/i;
-// English/Spanish subtitle markers (REJECT — user doesn't want to see these)
-const ENG_ES_SUB_RE = /英字|eng sub|engsub|english sub|español|espanol|subtitulado|castellano|latino/i;
-// Hard-approved markers (Japanese audio present)
-const OK_RE = /生肉|原声|日语|日語|日本語|日本映画|日剧|日劇|生焼け|无字幕|無字幕/i;
+const UA = "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0";
 
-function passesJpGuard(title: string): boolean {
-  if (DUB_RE.test(title)) return false;      // chinese/english/other DUBS = reject
-  if (ENG_ES_SUB_RE.test(title)) return false; // english/spanish subs = reject
-  // Chinese subs (中字/熟肉) are ALLOWED — they can't be read by user anyway
-  if (OK_RE.test(title)) return true;
-  return looksJapanese(title); // Japanese title (or "中字"-style with JP content)
+// Mandarin/Cantonese dub & audio re-creation markers (REJECT)
+const DUB_RE = /国配|国语|中配|普通话|粤语|粤配|配音|解说|英语配音|Eng Dub|英語吹替|吹き替え|解读|影评|考据/i;
+// English/Spanish subtitle markers (REJECT)
+const ENG_ES_SUB_RE = /英字|英文字幕|eng ?sub|engsub|español|espanol|subtitulado|castellano|latino/i;
+
+function parseDur(d: string): number | null {
+  const m = d.trim().match(/^(?:(\d+):)?(\d+):(\d+)$/);
+  if (!m) return null;
+  return (m[1] ? +m[1] * 3600 : 0) + +m[2] * 60 + +m[3];
 }
 
-async function run(args: string[], timeoutMs = 45_000) {
-  const proc = Bun.spawn(["yt-dlp", ...args], {
-    stdout: "pipe", stderr: "pipe",
-    env: { ...process.env, LC_ALL: "C.UTF-8" },
-  });
-  const timer = setTimeout(() => proc.kill(), timeoutMs);
-  const [out, err, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  clearTimeout(timer);
-  return { out, err, code };
+/** Detect if the title contains a film marker like "2010 极恶非道 Outrage" or "(2008)" */
+const FILM_RE =
+  /(19|20)\d{2}[.／/・]|[(（](19|20)\d{2}[)）]|日本电影|日本映画|高清完整版|完整版|首发|全集|电影/;
+
+export function passesJpGuard(title: string, filmMode = false): boolean {
+  const clean = title.replace(/<[^>]*>/g, ""); // strip <em class="keyword">
+  if (DUB_RE.test(clean)) return false;
+  if (ENG_ES_SUB_RE.test(clean)) return false;
+  // Japanese-script title is a strong JP signal
+  if (looksJapanese(clean)) return true;
+  // Films with Chinese-only titles are fine if clearly JP-related (e.g. "(2008)", "日本电影")
+  if (filmMode && FILM_RE.test(clean)) return true;
+  // Otherwise require an explicit raw-Japanese marker (中字 etc. is fine but only if audio is JP)
+  return /生肉|原声|日语|日語|日本語|日语原声|日剧|日劇|日影/i.test(clean);
 }
 
-export interface BiliOpts {
-  /** Search phrase (usually Japanese with Bilibili tags) */
-  query: string;
-  limit?: number;
-  shuffle?: boolean;
-  minDur?: number;
-  maxDur?: number;
+interface BiliSearchResult {
+  bvid: string;
+  title: string;
+  author: string;
+  duration: string;
+  description?: string;
 }
 
-export async function searchBilibili(opts: BiliOpts): Promise<MediaItem[]> {
-  const limit = opts.limit ?? 8;
-  const args: string[] = [
-    `bilisearch${limit}:${opts.query}`,
-    "--dump-json",
-    "--flat-playlist",
-    "--no-warnings",
-    "--socket-timeout", "15",
-  ];
-  if (opts.shuffle) args.push("--playlist-random");
-
-  const { out } = await run(args);
-  const items: MediaItem[] = [];
-  for (const line of out.split("\n")) {
-    if (!line.trim()) continue;
+export async function searchBilibili(query: string, limit = 10, page = 1): Promise<BiliSearchResult[]> {
+  const url = `https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(query)}&page=${page}`;
+  const headers = {
+    "User-Agent": UA,
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "ja,en-US;q=0.7,en;q=0.3",
+    "Origin": "https://www.bilibili.com",
+    "Referer": "https://www.bilibili.com/",
+    "Sec-Fetch-Dest": "empty",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": "same-site",
+  };
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const j = JSON.parse(line);
-      const id = j.id;
-      const title = (j.title || "").replace(/<[^>]*>/g, ""); // strip <em class="keyword"> tags
-      if (!id || !title) continue;
-      if (!passesJpGuard(title)) continue;
-
-      const dur = typeof j.duration === "number" && j.duration > 0 ? Math.round(j.duration) : undefined;
-      if (opts.minDur && dur && dur < opts.minDur) continue;
-      if (opts.maxDur && dur && dur > opts.maxDur) continue;
-
-      items.push({
-        id: `bili:${id}`,
-        source: "bilibili",
-        title,
-        channel: (j.uploader || "bilibili").toString(),
-        url: j.url || `https://www.bilibili.com/video/${id}`,
-        duration: dur,
-        thumbnail: j.thumbnails?.[0]?.url || j.thumbnail,
-        inputArgs: ["-hide_banner", "-loglevel", "warning", "-referer", "https://www.bilibili.com/"],
-      });
+      const res = await fetch(url, { headers });
+      if (res.ok) {
+        const j = await res.json();
+        if (j.code === 0) {
+          const results = (j.data?.result || []) as any[];
+          return results
+            .filter((r: any) => r.bvid && r.title)
+            .slice(0, limit)
+            .map((r: any) => ({ bvid: r.bvid, title: r.title, author: r.author, duration: r.duration, description: r.description }));
+        }
+      }
     } catch {
-      /* skip bad line */
+      // fall through and retry
     }
+    await new Promise((r) => setTimeout(r, 800 + attempt * 700));
+  }
+  return [];
+}
+
+export async function searchBilibiliItems(
+  query: string,
+  opts: { limit?: number; minDur?: number; maxDur?: number; page?: number; filmMode?: boolean } = {},
+): Promise<MediaItem[]> {
+  const raw = await searchBilibili(query, opts.limit ?? 10, opts.page ?? 1);
+  const items: MediaItem[] = [];
+  for (const r of raw) {
+    if (!passesJpGuard(r.title, opts.filmMode)) continue;
+    const dur = parseDur(r.duration);
+    if (opts.minDur && dur && dur < opts.minDur) continue;
+    if (opts.maxDur && dur && dur > opts.maxDur) continue;
+    items.push({
+      id: `bili:${r.bvid}`,
+      source: "bilibili",
+      title: r.title.replace(/<[^>]*>/g, ""),
+      channel: r.author,
+      url: `https://www.bilibili.com/video/${r.bvid}`,
+      duration: dur ?? undefined,
+      thumbnail: undefined,
+      inputArgs: ["-hide_banner", "-loglevel", "warning", "-referer", "https://www.bilibili.com/"],
+    });
   }
   return items;
 }
 
-/** Bilibili needs cookies/user-agent at play time sometimes; yt-dlp resolves the URL */
-export async function resolveBili(url: string) {
-  const res = await run([url, "-f", "best[height<=1080]/best", "--no-warnings", "--get-url"], 30_000);
-  const direct = res.out.split("\n").find((l) => l.startsWith("http"));
-  return direct || null;
+/** Resolve a bilibili BV url into direct DASH video+audio urls (720p prefer) */
+export async function resolveBili(videoUrl: string): Promise<{ videoUrl: string; audioUrl: string } | null> {
+  const proc = Bun.spawn(
+    ["yt-dlp", videoUrl, "-f", "bv*[height<=1080]+ba/bv*+ba/best", "--no-playlist", "--no-warnings", "--get-url"],
+    { stdout: "pipe", stderr: "pipe", env: { ...process.env, LC_ALL: "C.UTF-8" } },
+  );
+  const timer = setTimeout(() => proc.kill(), 45_000);
+  const out = await new Response(proc.stdout).text();
+  await proc.exited;
+  clearTimeout(timer);
+  const urls = out.split("\n").filter((l) => l.startsWith("http"));
+  if (urls.length >= 2) return { videoUrl: urls[0], audioUrl: urls[1] };
+  if (urls.length === 1) return { videoUrl: urls[0], audioUrl: urls[0] };
+  return null;
 }
