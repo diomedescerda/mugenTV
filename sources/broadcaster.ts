@@ -127,8 +127,8 @@ async function buildCmd(item: MediaItem): Promise<string[] | null> {
     ...inputArgs, "-i", url, ...outArgs,
     // video output: map input v/a explicitly
     "-map", "0:v:0", "-map", "0:a:0?", ...VOUT, ...AOUT, ...HLS_ARGS,
-    // audio output: map audio only
-    "-map", "0:a:0", "-vn", "-c:a", "aac", "-b:a", "96k", "-ar", "44100", "-ac", "2",
+    // audio output: map audio only (optional for silent videos)
+    "-map", "0:a:0?", "-vn", "-c:a", "aac", "-b:a", "96k", "-ar", "44100", "-ac", "2",
     ...AUDIO_HLS_ARGS,
   ];
 }
