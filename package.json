@@ -1,0 +1,13 @@
+{
+  "name": "mugen-tv",
+  "version": "1.0.0",
+  "description": "無限テレビ - Infinite Japanese TV. 24/7 live broadcast of Japanese content controlled by natural language.",
+  "type": "module",
+  "scripts": {
+    "start": "bun run server.ts",
+    "dev": "bun run --watch server.ts"
+  },
+  "dependencies": {
+    "@types/bun": "latest"
+  }
+}

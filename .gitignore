@@ -1,0 +1,5 @@
+node_modules/
+data/local-cache.json
+data/state.json
+*.log
+.DS_Store
