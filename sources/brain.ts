@@ -1,9 +1,9 @@
-// 無限テレビ LLM Brain — cloud API with env key, dictionary fallback
+// 無限テレビ Smart Brain — Cloud LLM API + Google GTX Japanese/Chinese translator + Curated Intent Router
 import type { MediaItem } from "../types";
-import { searchYouTube, getLiveNewsItem } from "./youtube";
+import { searchYouTube, getLiveNewsItem, looksJapanese } from "./youtube";
 import { searchBilibiliItems } from "./bilibili";
 import { searchArchivePlayable } from "./archive";
-import { pickLocalRandom, pickLocalRandomFrom, findLocalEpisode } from "./local";
+import { pickLocalRandom, findLocalEpisodes } from "./local";
 
 export interface BrainPlan {
   /** What to play FIRST */
@@ -19,102 +19,261 @@ const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY || "";
 const OPENAI_KEY = process.env.OPENAI_API_KEY || "";
 
 // ---------------------------------------------------------------
-// Fallback dictionary translator (no LLM needed)
+// Free Instant English/Spanish -> Japanese & Chinese Translator
 // ---------------------------------------------------------------
 
-const DICT: { re: RegExp; yt: string[]; bili: string[] }[] = [
-  { re: /atarashii\s*gakko|ag !|新しい学校/i, yt: ["新しい学校のリーダーズ バラエティ 出演", "ATARASHII GAKKO テレビ番組"], bili: ["新しい学校のリーダーズ 生肉", "ATARASHII GAKKO 综艺"] },
-  { re: /gaki|ダウンタウン|downtown/i, yt: ["ガキの使い 番組", "ダウンタウン バラエティ"], bili: ["ガキの使い 生肉", "ダウンタウン 番組"] },
-  { re: /ippo|hajime no|はじめの一歩/i, yt: ["はじめの一歩 アニメ"], bili: ["はじめの一歩 アニメ"] },
-  { re: /lain|シリアル/i, yt: ["serial experiments lain 日本語"], bili: ["lain アニメ 生肉"] },
-  { re: /news|ニュース|live|生放送|tv/i, yt: [], bili: [] },
-  { re: /90s?|九十|90年代/i, yt: ["90年代 日本映画 フル", "邦画 1990年代"], bili: ["90年代 日本电影 原声", "日本电影 高清 完整版"] },
-  { re: /movie|映画|film|cinema/i, yt: ["日本映画 フル 映画", "邦画 名作"], bili: ["日本电影 高清 完整版", "日本映画 生肉"] },
-  { re: /anime|アニメ/i, yt: ["アニメ 本編 日本語", "レトロアニメ"], bili: ["アニメ 生肉", "日本动漫 原声"] },
-  { re: /city ?pop|シティポップ/i, yt: ["シティポップ プレイリスト", "city pop 80s"], bili: ["city pop 生肉", "シティポップ"] },
-  { re: /j-?pop|アイドル|idol/i, yt: ["アイドル ライブ 日本", "J-POP MV"], bili: ["アイドル 生肉", "JPOP ライブ"] },
-  { re: /variety|バラエティ|comedy|お笑い/i, yt: ["バラエティ 名作", "お笑い 番組"], bili: ["バラエティ 生肉 综艺", "日本综艺 生肉"] },
-  { re: /weather|天気|気象/i, yt: [], bili: [] },
+async function gtxTranslate(text: string, targetLang: "ja" | "zh-CN"): Promise<string> {
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${targetLang}&dt=t&q=${encodeURIComponent(text)}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(4000) });
+    if (!res.ok) return text;
+    const j = await res.json();
+    const out = (j?.[0] || []).map((x: any) => x?.[0] || "").join("").trim();
+    return out || text;
+  } catch {
+    return text;
+  }
+}
+
+// ---------------------------------------------------------------
+// Curated 90s / Classic Japanese Cinema & Show Knowledge Base
+// ---------------------------------------------------------------
+
+const MOVIES_90S_BILI = [
+  "北野武 花火 1997",
+  "北野武 奏鸣曲 1993",
+  "北野武 菊次郎的夏天 1999",
+  "北野武 那年夏天 宁静的海",
+  "岩井俊二 情书 1995 日语",
+  "岩井俊二 燕尾蝶 1996",
+  "黑泽清 治愈 1997",
+  "是枝裕和 下一站天国 1998",
+  "周防正行 谈谈情跳跳舞 1996",
+  "今敏 未麻的部屋 1997",
+  "攻壳机动队 1995 日语",
 ];
 
-const NEG_YT = " -eng sub -english -dubbed -reaction -review";
+const MOVIES_90S_YT = [
+  "1990年代 日本映画 フル 邦画",
+  "90年代 邦画 名作 フル",
+  "北野武 映画 フル",
+];
 
-function translateFallback(prompt: string): { yt: string[]; bili: string[]; filmMode: boolean; live: boolean } {
-  const p = prompt.toLowerCase();
-  let yt: string[] = [];
-  let bili: string[] = [];
-  let filmMode = false;
-  let live = false;
+const ENTITY_MAP: { re: RegExp; jpName: string; zhName: string }[] = [
+  { re: /atarashii\s*gakko|ag!|新しい学校/i, jpName: "新しい学校のリーダーズ", zhName: "新しい学校のリーダーズ" },
+  { re: /gaki(\s*no\s*tsukai)?|ガキの使い|batsu/i, jpName: "ガキの使い", zhName: "ガキの使い 生肉" },
+  { re: /wednesday\s*downtown|水曜日のダウンタウン/i, jpName: "水曜日のダウンタウン", zhName: "水曜日のダウンタウン 生肉" },
+  { re: /knight\s*scoop|ナイトスクープ/i, jpName: "探偵ナイトスクープ", zhName: "探偵ナイトスクープ 生肉" },
+  { re: /downtown|ダウンタウン|matsumoto|hamada/i, jpName: "ダウンタウン トーク", zhName: "ダウンタウン 生肉" },
+  { re: /takeshi'?s?\s*castle|風雲たけし城/i, jpName: "風雲たけし城", zhName: "風雲たけし城" },
+  { re: /kitano|北野武|beat\s*takeshi/i, jpName: "北野武 映画", zhName: "北野武 电影 原声" },
+  { re: /iwai|岩井俊二/i, jpName: "岩井俊二 映画", zhName: "岩井俊二 电影 日语" },
+  { re: /kurosawa|黒沢|黑泽/i, jpName: "黒沢明 黒沢清 映画", zhName: "黑泽明 电影 原声" },
+  { re: /kore-?eda|是枝裕和/i, jpName: "是枝裕和 映画", zhName: "是枝裕和 电影 日语" },
+];
 
-  for (const d of DICT) {
-    if (d.re.test(p)) {
-      yt = yt.concat(d.yt);
-      bili = bili.concat(d.bili);
-      if (/movie|映画|film|90s|90年代/.test(p)) filmMode = true;
-      if (/news|ニュース|live tv|生放送|weather|天気/.test(p)) live = true;
-    }
-  }
-  if (!yt.length && !bili.length && !live) {
-    // unknown topic: generic japanese search of the raw prompt
-    yt = [`${prompt} 日本語`];
-    bili = [`${prompt} 生肉`, `${prompt} 日本`];
-  }
-  return { yt, bili, filmMode, live };
+function pickRandom<T>(arr: T[], count: number): T[] {
+  return [...arr].sort(() => Math.random() - 0.5).slice(0, count);
 }
 
-// ---------------------------------------------------------------
-// LLM planning (Gemini / OpenRouter / OpenAI)
-// ---------------------------------------------------------------
-
-interface LLMQueryPlan {
-  youtube_queries?: string[];
-  bilibili_queries?: string[];
-  archive_queries?: string[];
-  use_live_tv?: boolean;
-  use_local_library?: boolean;
-  film_mode?: boolean;
-  min_duration_sec?: number;
+interface SmartQueryPlan {
+  youtube_queries: string[];
+  bilibili_queries: string[];
+  archive_queries: string[];
+  use_live_tv: boolean;
+  use_local_library: boolean;
+  film_mode: boolean;
+  prefer_bilibili: boolean;
+  min_duration_sec: number;
   max_duration_sec?: number;
-  note?: string;
+  note: string;
 }
+
+async function buildSmartPlan(prompt: string): Promise<SmartQueryPlan> {
+  const p = prompt.trim();
+  const low = p.toLowerCase();
+
+  // Check if it's a local anime library request
+  const isLocalShow = /yuu?\s*yuu?|hakusho|幽遊白書|ippo|hajime|はじめの一歩|lain|serial experiments|レイン|local anime/i.test(low);
+  if (isLocalShow) {
+    return {
+      youtube_queries: [],
+      bilibili_queries: [],
+      archive_queries: [],
+      use_live_tv: false,
+      use_local_library: true,
+      film_mode: false,
+      prefer_bilibili: false,
+      min_duration_sec: 60,
+      note: "Local library anime episodes (Japanese audio locked, Eng/Esp subs stripped)",
+    };
+  }
+
+  // Check if it's a Live TV / News / Weather request
+  const isLiveReq = /\b(live\s*tv|live\s*news|news|ニュース|生放送|weather|天気|ウェザーニュース)\b/i.test(low) && !/appearance|idol|gakko|music/i.test(low);
+  if (isLiveReq) {
+    return {
+      youtube_queries: ["ニュース ライブ 日本", "報道 ライブ"],
+      bilibili_queries: [],
+      archive_queries: [],
+      use_live_tv: true,
+      use_local_library: false,
+      film_mode: false,
+      prefer_bilibili: false,
+      min_duration_sec: 0,
+      note: "24/7 Live Japanese News & Weather broadcast",
+    };
+  }
+
+  // Check if it's a 90s movie request ("movie from the 90s", "90s film", "pelicula de los 90")
+  const is90sMovie = /(90s?|1990s?|90年代|九十年代|noventa).*(movie|film|cinema|pel[ií]cula|映画|邦画)|(movie|film|cinema|pel[ií]cula|映画|邦画).*(90s?|1990s?|90年代|九十年代|noventa)/i.test(low);
+  if (is90sMovie) {
+    return {
+      youtube_queries: pickRandom(MOVIES_90S_YT, 2),
+      bilibili_queries: pickRandom(MOVIES_90S_BILI, 3),
+      archive_queries: ["japanese movie 1990s"],
+      use_live_tv: false,
+      use_local_library: false,
+      film_mode: true,
+      prefer_bilibili: true,
+      min_duration_sec: 2700, // 45+ minutes = actual full movies
+      note: "1990s Japanese cinema full features (Kitano, Iwai, Kurosawa, Kore-eda)",
+    };
+  }
+
+  // Check if it's a general movie request
+  const isMovie = /\b(movie|movies|film|cinema|pel[ií]cula|映画|邦画)\b/i.test(low);
+
+  // Check if it mentions TV appearance / variety show
+  const isTvAppearance = /\b(appearance|appearances|on\s*tv|in\s*tv|television|テレビ出演|出演|番組|バラエティ|variety|talk\s*show)\b/i.test(low);
+
+  // Match known entity or translate the subject into Japanese & Chinese
+  let matchedEntity = ENTITY_MAP.find((e) => e.re.test(low));
+
+  if (matchedEntity) {
+    const jp = matchedEntity.jpName;
+    const zh = matchedEntity.zhName;
+    if (isTvAppearance) {
+      return {
+        youtube_queries: [`${jp} テレビ 出演 トーク`, `${jp} バラエティ 番組`, `${jp} 関内デビル`],
+        bilibili_queries: [`${zh} テレビ 出演`, `${zh} 综艺 生肉`, `${zh} 番組`],
+        archive_queries: [],
+        use_live_tv: false,
+        use_local_library: false,
+        film_mode: false,
+        prefer_bilibili: false,
+        min_duration_sec: 90,
+        max_duration_sec: 5400,
+        note: `${jp} — Japanese TV & variety show appearances`,
+      };
+    }
+    if (isMovie) {
+      return {
+        youtube_queries: [`${jp} フル`, `${jp} 名作`],
+        bilibili_queries: [`${zh} 完整版`, `${jp}`],
+        archive_queries: [],
+        use_live_tv: false,
+        use_local_library: false,
+        film_mode: true,
+        prefer_bilibili: true,
+        min_duration_sec: 2400,
+        note: `${jp} — Full Japanese movies`,
+      };
+    }
+    return {
+      youtube_queries: [`${jp} 番組`, `${jp}`],
+      bilibili_queries: [`${zh}`, `${jp} 生肉`],
+      archive_queries: [],
+      use_live_tv: false,
+      use_local_library: false,
+      film_mode: false,
+      prefer_bilibili: false,
+      min_duration_sec: 90,
+      note: `${jp} — Japanese videos & broadcasts`,
+    };
+  }
+
+  // General movie request (not specific 90s or entity)
+  if (isMovie) {
+    const cleanTopic = p.replace(/\b(a|an|the|play|watch|i\s*want|to\s*see|japanese)\b/gi, "").trim();
+    const [jaTopic, zhTopic] = await Promise.all([
+      looksJapanese(cleanTopic) ? cleanTopic : gtxTranslate(cleanTopic, "ja"),
+      gtxTranslate(cleanTopic, "zh-CN"),
+    ]);
+    return {
+      youtube_queries: [`${jaTopic} 日本映画 フル`, "邦画 名作 フル 映画"],
+      bilibili_queries: [`${zhTopic} 日本电影 完整版`, "日本电影 高清 完整版 日语", ...pickRandom(MOVIES_90S_BILI, 1)],
+      archive_queries: ["japanese cinema full movie"],
+      use_live_tv: false,
+      use_local_library: false,
+      film_mode: true,
+      prefer_bilibili: true,
+      min_duration_sec: 2700,
+      note: `Japanese cinema search: ${jaTopic} / ${zhTopic}`,
+    };
+  }
+
+  // Free-form natural language prompt: translate to native Japanese & Chinese!
+  const cleaned = p
+    .replace(/\b(i\s*want\s*to\s*see|i\s*want|show\s*me|play\s*some|put\s*on|an?\s*|in\s*japanese|japanese)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim() || p;
+
+  const [jaQuery, zhQuery] = await Promise.all([
+    looksJapanese(cleaned) ? cleaned : gtxTranslate(cleaned, "ja"),
+    looksJapanese(cleaned) ? cleaned : gtxTranslate(cleaned, "zh-CN"),
+  ]);
+
+  const ytQueries = isTvAppearance
+    ? [`${jaQuery} テレビ 出演 番組`, `${jaQuery} バラエティ`]
+    : [`${jaQuery}`, `${jaQuery} 番組`];
+
+  const biliQueries = isTvAppearance
+    ? [`${jaQuery} 综艺 生肉`, `${zhQuery} 日本 节目 生肉`]
+    : [`${jaQuery} 生肉`, `${zhQuery} 日语 生肉`];
+
+  return {
+    youtube_queries: ytQueries,
+    bilibili_queries: biliQueries,
+    archive_queries: [],
+    use_live_tv: false,
+    use_local_library: /anime|アニメ/i.test(low),
+    film_mode: false,
+    prefer_bilibili: false,
+    min_duration_sec: 90,
+    note: `Translated → JP:「${jaQuery}」/ Bili:「${zhQuery}」`,
+  };
+}
+
+// ---------------------------------------------------------------
+// Optional Cloud LLM Planner (Gemini / OpenRouter / OpenAI)
+// ---------------------------------------------------------------
 
 const SYSTEM_PROMPT = `You are the director of 無限テレビ (Mugen TV), a 24/7 Japanese-only TV station.
-The user asks (possibly in English/Spanish/Japanese) for something to watch. You NEVER search in English or Spanish.
+Output ONLY a JSON object with search query plans for the user's request:
+{
+  "youtube_queries": ["1-3 natural Japanese search queries"],
+  "bilibili_queries": ["1-3 Japanese/Chinese Bilibili queries (include 生肉/原声/完整版/综艺 as appropriate)"],
+  "use_live_tv": false,
+  "use_local_library": false,
+  "film_mode": false,
+  "prefer_bilibili": false,
+  "min_duration_sec": 120,
+  "note": "short description"
+}`;
 
-Your ONLY job: output JSON with search query plans.
-Rules:
-- ALL queries must be in natural Japanese (kanji/kana) for YouTube, or Japanese+Chinese mix for Bilibili (add tags like 生肉=raw JP audio, 熟肉=JP audio with Chinese subs, 综艺=variety, 电影=movie, 动漫=anime, 原声=original audio).
-- BLOCK any content with English/Spanish audio dubs or Eng/Esp subs. Chinese subs are OK. Never search for dubbed content.
-- youtube_queries: 1-3 precise Japanese search phrases.
-- bilibili_queries: 1-3 Japanese+Chinese search phrases.
-- archive_queries: only for retro movies (use "japanese" + title words).
-- use_live_tv: true ONLY if the user wants live news/weather/TV channel vibe.
-- use_local_library: true if the request matches anime the user might own locally (attack names etc).
-- film_mode: true when they want a full movie (so long durations are OK).
-- min_duration_sec: skip shorter clips (e.g. 600 for normal, 2400 for movies). max_duration_sec: null unless they want short clips.
-- note: 1 short sentence (in English) describing what you picked.
-Respond with ONLY the JSON object.`;
+async function callLLM(prompt: string): Promise<Partial<SmartQueryPlan> | null> {
+  if (!GEMINI_KEY && !OPENROUTER_KEY && !OPENAI_KEY) return null;
 
-async function callLLM(prompt: string): Promise<LLMQueryPlan | null> {
-  const body = (model: string) => ({
-    model,
-    messages: [
-      { role: "system", content: SYSTEM_PROMPT },
-      { role: "user", content: prompt },
-    ],
-    temperature: 0.4,
-    max_tokens: 700,
-  });
-
-  const extract = (data: any): LLMQueryPlan | null => {
+  const extract = (data: any): Partial<SmartQueryPlan> | null => {
     try {
       const text =
         data.choices?.[0]?.message?.content ??
-        data.candidates?.[0]?.content?.parts?.[0]?.text ?? null;
+        data.candidates?.[0]?.content?.parts?.[0]?.text ??
+        null;
       if (!text) return null;
       const m = text.match(/\{[\s\S]*\}/);
-      if (!m) return null;
-      return JSON.parse(m[0]);
+      return m ? JSON.parse(m[0]) : null;
     } catch {
       return null;
     }
@@ -130,128 +289,132 @@ async function callLLM(prompt: string): Promise<LLMQueryPlan | null> {
           body: JSON.stringify({
             system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
             contents: [{ role: "user", parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0.4, maxOutputTokens: 700 },
+            generationConfig: { temperature: 0.3, maxOutputTokens: 500 },
           }),
         },
       );
       if (res.ok) return extract(await res.json());
     }
-  } catch {}
-
-  try {
     if (OPENROUTER_KEY) {
       const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${OPENROUTER_KEY}`,
-        },
-        body: JSON.stringify(body("google/gemini-2.0-flash-001")),
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${OPENROUTER_KEY}` },
+        body: JSON.stringify({
+          model: "google/gemini-2.0-flash-001",
+          messages: [
+            { role: "system", content: SYSTEM_PROMPT },
+            { role: "user", content: prompt },
+          ],
+        }),
       });
       if (res.ok) return extract(await res.json());
     }
-  } catch {}
-
-  try {
     if (OPENAI_KEY) {
       const res = await fetch("https://api.openai.com/v1/chat/completions", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${OPENAI_KEY}`,
-        },
-        body: JSON.stringify(body("gpt-4o-mini")),
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${OPENAI_KEY}` },
+        body: JSON.stringify({
+          model: "gpt-4o-mini",
+          messages: [
+            { role: "system", content: SYSTEM_PROMPT },
+            { role: "user", content: prompt },
+          ],
+        }),
       });
       if (res.ok) return extract(await res.json());
     }
   } catch {}
-
   return null;
 }
 
-// ---------------------------------------------------------------
-// Main planner
-// ---------------------------------------------------------------
+const NEG_YT = " -english -dubbed -reaction -review";
 
-function shuffle<T>(arr: T[]): T[] {
-  return [...arr].sort(() => Math.random() - 0.5);
-}
+// ---------------------------------------------------------------
+// Main Planner (Parallel Multi-Source Execution)
+// ---------------------------------------------------------------
 
 export async function planFromPrompt(prompt: string): Promise<BrainPlan> {
-  let plan: LLMQueryPlan | null = await callLLM(prompt);
-  let usedLLM = !!plan;
+  const basePlan = await buildSmartPlan(prompt);
+  const llmOverride = await callLLM(prompt);
+  const plan: SmartQueryPlan = { ...basePlan, ...llmOverride };
 
-  if (!plan) {
-    const fb = translateFallback(prompt);
-    plan = {
-      youtube_queries: fb.yt,
-      bilibili_queries: fb.bili,
-      archive_queries: fb.filmMode ? ["japanese cinema full movie"] : [],
-      use_live_tv: fb.live,
-      use_local_library: /anime|アニメ|ippo|lain|yuu yu|episode/.test(prompt.toLowerCase()),
-      film_mode: fb.filmMode,
-      min_duration_sec: fb.filmMode ? 2400 : 120,
-      note: "dictionary fallback",
-    };
-  }
+  const minDur = plan.min_duration_sec ?? (plan.film_mode ? 2400 : 90);
+  const maxDur = plan.max_duration_sec;
+
+  // Run all configured sources in PARALLEL for fast response
+  const [liveItem, localItems, ytResults, biliResults, archiveResults] = await Promise.all([
+    plan.use_live_tv ? getLiveNewsItem() : Promise.resolve(null),
+    plan.use_local_library ? Promise.resolve(findLocalEpisodes(prompt, 6)) : Promise.resolve([]),
+    (async () => {
+      if (!plan.youtube_queries?.length) return [];
+      const results = await Promise.all(
+        plan.youtube_queries.slice(0, 2).map((q) =>
+          searchYouTube({ query: q + NEG_YT, limit: 8, minDur, maxDur }),
+        ),
+      );
+      return results.flat();
+    })(),
+    (async () => {
+      if (!plan.bilibili_queries?.length) return [];
+      const results = await Promise.all(
+        plan.bilibili_queries.slice(0, 2).map((q) =>
+          searchBilibiliItems(q, { limit: 8, minDur, maxDur, filmMode: plan.film_mode }),
+        ),
+      );
+      return results.flat();
+    })(),
+    plan.film_mode && plan.archive_queries?.length
+      ? searchArchivePlayable(plan.archive_queries[0], 3)
+      : Promise.resolve([]),
+  ]);
+
+  // Deduplicate by id
+  const seen = new Set<string>();
+  const dedup = (arr: MediaItem[]) =>
+    arr.filter((it) => {
+      if (seen.has(it.id)) return false;
+      seen.add(it.id);
+      return true;
+    });
 
   const immediate: MediaItem[] = [];
   const next: MediaItem[] = [];
-  const minDur = plan.min_duration_sec ?? (plan.film_mode ? 2400 : 90);
-  const maxDur = plan.max_duration_sec ?? undefined;
 
-  // 1) Live TV
-  if (plan.use_live_tv) {
-    const live = await getLiveNewsItem();
-    if (live) immediate.push(live);
+  if (liveItem) immediate.push(liveItem);
+  if (localItems.length) {
+    immediate.push(localItems[0]);
+    next.push(...localItems.slice(1));
   }
 
-  // 2) Local library
-  if (plan.use_local_library) {
-    const ep = findLocalEpisode(prompt);
-    if (ep) immediate.push(ep);
-    else {
-      const animePool = pickLocalRandomFrom((f) => /anime|番組|season|e\d{2}/i.test(f));
-      if (animePool) next.push(animePool);
+  if (plan.prefer_bilibili) {
+    // Movies: Bilibili has full feature films, put them first!
+    immediate.push(...biliResults.slice(0, 3));
+    immediate.push(...ytResults.slice(0, 1));
+    next.push(...biliResults.slice(3), ...ytResults.slice(1), ...archiveResults);
+  } else {
+    // Interleave top YouTube and Bilibili results so both sources shine immediately
+    const maxLen = Math.max(ytResults.length, biliResults.length);
+    const interleaved: MediaItem[] = [];
+    for (let i = 0; i < maxLen; i++) {
+      if (i < ytResults.length) interleaved.push(ytResults[i]);
+      if (i < biliResults.length) interleaved.push(biliResults[i]);
     }
+    immediate.push(...interleaved.slice(0, 4));
+    next.push(...interleaved.slice(4));
   }
 
-  // 3) YouTube queries
-  const ytQueries = plan.youtube_queries || [];
-  if (ytQueries.length) {
-    const q = ytQueries[Math.floor(Math.random() * ytQueries.length)] + NEG_YT;
-    const items = await searchYouTube({ query: q, limit: 10, minDur, maxDur, shuffle: true });
-    immediate.push(...items.slice(0, 3));
-    next.push(...items.slice(3));
-  }
+  const cleanImmediate = dedup(immediate);
+  const cleanNext = dedup(next);
 
-  // 4) Bilibili queries
-  const biliQueries = plan.bilibili_queries || [];
-  if (biliQueries.length) {
-    const q = biliQueries[Math.floor(Math.random() * biliQueries.length)];
-    const items = await searchBilibiliItems(q, { limit: 10, minDur, maxDur, filmMode: plan.film_mode });
-    next.push(...items);
-  }
-
-  // 5) Archive (movies only)
-  if (plan.film_mode && plan.archive_queries?.length) {
-    const q = plan.archive_queries[Math.floor(Math.random() * plan.archive_queries.length)];
-    const items = await searchArchivePlayable(q, 4);
-    next.push(...items);
-  }
-
-  // 6) If nothing found, pad with local random + generic search
-  if (!immediate.length && !next.length) {
+  // Fallback if a super-specific query returned 0 results
+  if (!cleanImmediate.length && !cleanNext.length) {
     const local = pickLocalRandom();
-    if (local) immediate.push(local);
-    const generic = await searchYouTube({ query: "バラエティ 番組 名作", limit: 6, shuffle: true });
-    next.push(...generic);
+    if (local) cleanImmediate.push(local);
   }
 
-  // Shuffle `next` for variety
   return {
-    immediate: immediate.slice(0, 4),
-    next: shuffle(next).slice(0, 14),
-    note: plan.note || (usedLLM ? "llm plan" : "dictionary plan"),
+    immediate: cleanImmediate.slice(0, 4),
+    next: cleanNext.slice(0, 16),
+    note: plan.note,
   };
 }

@@ -1,26 +1,23 @@
-import type { MediaItem } from "../types";
-import { pickLocalRandom, refreshLibrary, localItem, libraryList } from "../sources/local";
+import type { MediaItem, PlaybackStatus } from "../types";
+import { pickLocalRandom, localItem, libraryList } from "../sources/local";
 import { getLiveNewsItem, searchYouTube } from "../sources/youtube";
 import { searchBilibiliItems } from "../sources/bilibili";
 import { planFromPrompt } from "../sources/brain";
-import { CHANNELS, type Channel } from "../types";
+import { CHANNELS } from "../types";
 import { readFileSync, writeFileSync, mkdirSync } from "fs";
 import path from "path";
 
 // ---------------------------------------------------------------
-// The Director: infinite queue + episode memory + watchdog filler
+// The Director: infinite queue + episode memory + history stack
+// + jump-to-queue + pre-resolution hooks
 // ---------------------------------------------------------------
 
 const STATE_FILE = path.resolve(import.meta.dir, "../data/state.json");
 
 interface WatchState {
-  /** Progress per show key: "show-name" -> next episode file path */
   episodes: Record<string, string>;
-  /** Recently played local files (avoid repeats) */
   recentLocal: string[];
-  /** recently played item ids (any source) */
   recentIds: string[];
-  /** Counters */
   stats: { itemsPlayed: number; startedAt: number; requests: number };
 }
 
@@ -46,54 +43,105 @@ function saveState() {
   } catch {}
 }
 
-// ---------- queue ----------
-
 export interface DirectorState {
   now: MediaItem | null;
   queue: MediaItem[];
+  history: MediaItem[];
   lastRequest?: { prompt: string; note: string; at: number };
   autopilot: boolean;
+  playback?: PlaybackStatus;
 }
 
 const queue: MediaItem[] = [];
+const historyStack: MediaItem[] = [];
 let now: MediaItem | null = null;
 let lastRequest: DirectorState["lastRequest"] | undefined;
 let autopilot = true;
+let filling = false;
 
-export function getState(): DirectorState {
-  return { now, queue: [...queue], lastRequest, autopilot };
+export function getQueueRef(): MediaItem[] {
+  return queue;
 }
 
-export function setNowPlaying(item: MediaItem | null) {
+export function getState(playback?: PlaybackStatus): DirectorState {
+  return {
+    now,
+    queue: [...queue],
+    history: historyStack.slice(0, 10),
+    lastRequest,
+    autopilot,
+    playback,
+  };
+}
+
+export function setNowPlaying(item: MediaItem | null, pushPrevToHistory = true) {
+  if (pushPrevToHistory && now && (!item || item.id !== now.id)) {
+    // Store clean copy in history stack (resetting startOffsetSec)
+    const prevCopy: MediaItem = { ...now, startOffsetSec: 0 };
+    if (!historyStack.length || historyStack[0].id !== prevCopy.id) {
+      historyStack.unshift(prevCopy);
+      if (historyStack.length > 25) historyStack.length = 25;
+    }
+  }
   now = item;
   if (item) {
     state.stats.itemsPlayed++;
-    state.recentIds.unshift(item.id);
-    state.recentIds = state.recentIds.slice(0, 30);
+    state.recentIds = [item.id, ...state.recentIds.filter((id) => id !== item.id)].slice(0, 35);
     if (item.source === "local") {
-      state.recentLocal.unshift(item.url);
-      state.recentLocal = state.recentLocal.slice(0, 12);
+      state.recentLocal = [item.url, ...state.recentLocal.filter((u) => u !== item.url)].slice(0, 15);
+      const sk = showKeyOf(item.url);
+      if (sk) state.episodes[sk] = item.url;
     }
     saveState();
   }
 }
 
 export function popNext(): MediaItem | null {
-  const next = queue.shift();
-  return next ?? null;
+  return queue.shift() ?? null;
 }
 
 export function queueLength() {
   return queue.length;
 }
 
-export function enqueue(items: MediaItem[], front = false) {
-  for (const it of items) {
-    if (state.recentIds.includes(it.id)) continue; // skip super-recent replays
-    if (front) queue.unshift(it);
-    else queue.push(it);
+export function enqueue(items: MediaItem[], front = false, allowRecent = false) {
+  const filtered = allowRecent
+    ? items
+    : items.filter((it) => !state.recentIds.slice(0, 10).includes(it.id));
+  const list = filtered.length ? filtered : items;
+  if (front) {
+    queue.unshift(...list);
+  } else {
+    queue.push(...list);
   }
-  autopilot = false;
+}
+
+/** Go back to the previously played video */
+export function preparePrevious(): boolean {
+  const prev = historyStack.shift();
+  if (!prev) return false;
+  if (now) {
+    queue.unshift({ ...now, startOffsetSec: 0 });
+  }
+  queue.unshift({ ...prev, startOffsetSec: 0 });
+  now = null;
+  return true;
+}
+
+/** Jump directly to a specific index in the queue (0-based) */
+export function jumpToQueueIndex(index: number): boolean {
+  if (index < 0 || index >= queue.length) return false;
+  if (index > 0) {
+    queue.splice(0, index);
+  }
+  return true;
+}
+
+/** Remove an item from the queue without interrupting current playback */
+export function removeFromQueue(index: number): boolean {
+  if (index < 0 || index >= queue.length) return false;
+  queue.splice(index, 1);
+  return true;
 }
 
 export function clearQueue() {
@@ -112,87 +160,83 @@ export function isAutopilot() {
 
 function showKeyOf(file: string): string | null {
   const base = path.basename(path.dirname(file));
-  // If direct parent is 番組 itself, use file name prefix
-  if (base === "番組" || /Season|\d{4}/.test(base)) {
+  if (base === "番組" || /Season|\d{4}/i.test(base)) {
     const name = path.basename(file);
-    return name.split(/\s-\s/)[0].replace(/^\[.*?\]\s*/, "").trim() || null;
+    return (
+      name
+        .split(/\s-\s/)[0]
+        .replace(/^\[.*?\]\s*/, "")
+        .trim() || null
+    );
   }
   return base.replace(/^\[.*?\]\s*/, "").trim() || null;
 }
 
-/** Pick the NEXT episode of a series we've been watching (or a fresh one) */
 export function pickNextEpisode(prefer?: string): MediaItem | null {
   const libraryFiles = libraryList();
   if (!libraryFiles.length) return null;
-  const key = prefer ?? null;
 
-  // find candidate files of a show
-  let candidates: string[] = [];
-  if (key) candidates = libraryFiles.filter((f) => path.basename(f).toLowerCase().includes(key.toLowerCase()));
-  if (!candidates.length) {
-    // pick any show with known progress
-    for (const [sk, last] of Object.entries(state.episodes)) {
-      const idx = libraryFiles.indexOf(last);
-      if (idx >= 0 && idx + 1 < libraryFiles.length) {
-        const nxt = libraryFiles[idx + 1];
-        if (showKeyOf(nxt) === sk) {
-          state.episodes[sk] = nxt;
-          saveState();
-          return localItem(nxt);
-        }
-      }
+  if (prefer) {
+    const candidates = libraryFiles.filter((f) =>
+      path.basename(f).toLowerCase().includes(prefer.toLowerCase()),
+    );
+    if (candidates.length) {
+      const sorted = [...candidates].sort();
+      const nextUnwatched = sorted.find((f) => !state.recentLocal.includes(f)) ?? sorted[0];
+      return localItem(nextUnwatched);
     }
-    const local = pickLocalRandom();
-    if (local) {
-      const sk = showKeyOf(local.url);
-      if (sk) {
-        state.episodes[sk] = local.url;
-        saveState();
-      }
-    }
-    return local;
   }
 
-  // continue the requested series
-  const sorted = [...candidates].sort();
-  const watched = sorted.filter((f) => state.recentLocal.includes(f));
-  const nextUnwatched = sorted.find((f) => !watched.includes(f)) ?? sorted[0];
-  const sk = showKeyOf(nextUnwatched);
-  if (sk) {
-    state.episodes[sk] = nextUnwatched;
-    saveState();
+  const showKeys = Object.keys(state.episodes);
+  if (showKeys.length) {
+    const sk = showKeys[Math.floor(Math.random() * showKeys.length)];
+    const last = state.episodes[sk];
+    const idx = libraryFiles.indexOf(last);
+    if (idx >= 0 && idx + 1 < libraryFiles.length) {
+      const nxt = libraryFiles[idx + 1];
+      if (showKeyOf(nxt) === sk) {
+        return localItem(nxt);
+      }
+    }
   }
-  return localItem(nextUnwatched);
+
+  return pickLocalRandom();
 }
 
 // ---------- autopilot ----------
 
 const AUTOPILOT_MIX: (() => Promise<MediaItem[]>)[] = [
   async () => {
-    // local anime/episodes
     const it = pickNextEpisode();
     return it ? [it] : [];
   },
   async () => {
-    // bilibili variety discovery
-    const queries = ["バラエティ 生肉 综艺", "日本综艺 生肉 搞笑", "ガキの使い 生肉", "水曜日のダウンタウン 生肉", "探偵ナイトスクープ 生肉"];
+    const queries = [
+      "ガキの使い 生肉",
+      "水曜日のダウンタウン 生肉",
+      "探偵ナイトスクープ 生肉",
+      "日本综艺 生肉",
+      "アメトーーク",
+    ];
     const q = queries[Math.floor(Math.random() * queries.length)];
-    return searchBilibiliItems(q, { limit: 6, minDur: 400, maxDur: 7200 });
+    return searchBilibiliItems(q, { limit: 6, minDur: 300, maxDur: 7200 });
   },
   async () => {
-    // youtube variety / retro tv
-    const queries = ["バラエティ 番組 名作", "お笑い ネタ 90年代", "レトロ バラエティ", "日本のテレビ番組 アーカイブ"];
+    const queries = [
+      "日本のテレビ番組 バラエティ",
+      "お笑い 漫才 コント",
+      "昭和 平成 レトロ テレビ",
+      "新しい学校のリーダーズ",
+    ];
     const q = queries[Math.floor(Math.random() * queries.length)] + " -english -reaction";
-    return searchYouTube({ query: q, limit: 6, minDur: 300, maxDur: 7200, shuffle: true });
+    return searchYouTube({ query: q, limit: 6, minDur: 180, maxDur: 5400, shuffle: true });
   },
   async () => {
-    // 90s movies from bilibili
-    const queries = ["日本电影 高清 完整版", "90年代 日本电影 原声", "北野武 电影", "邦画 映画"];
+    const queries = ["北野武 花火 1997", "日本电影 高清 完整版 日语", "岩井俊二 电影"];
     const q = queries[Math.floor(Math.random() * queries.length)];
     return searchBilibiliItems(q, { limit: 4, minDur: 2400, filmMode: true });
   },
   async () => {
-    // live tv news
     const live = await getLiveNewsItem();
     return live ? [live] : [];
   },
@@ -200,46 +244,45 @@ const AUTOPILOT_MIX: (() => Promise<MediaItem[]>)[] = [
 
 let mixCursor = 0;
 
-/** Keep the queue alive: called periodically by the broadcaster */
 export async function fillQueue(minLen = 5) {
-  let guard = 0;
-  while (queue.length < minLen && guard++ < 6) {
-    const source = AUTOPILOT_MIX[mixCursor % AUTOPILOT_MIX.length];
-    mixCursor++;
-    try {
-      const items = await source();
-      const fresh = items.filter((i) => !state.recentIds.includes(i.id));
-      if (fresh.length) queue.push(...fresh.slice(0, 6));
-    } catch (e) {
-      console.error("[director] fill error:", e);
+  if (filling) return;
+  filling = true;
+  try {
+    let guard = 0;
+    while (queue.length < minLen && guard++ < 5) {
+      const source = AUTOPILOT_MIX[mixCursor % AUTOPILOT_MIX.length];
+      mixCursor++;
+      try {
+        const items = await source();
+        const existingIds = new Set([now?.id, ...queue.map((q) => q.id), ...state.recentIds.slice(0, 12)]);
+        const fresh = items.filter((i) => !existingIds.has(i.id));
+        if (fresh.length) queue.push(...fresh.slice(0, 4));
+      } catch (e) {
+        console.error("[director] fill error:", e);
+      }
+      if (!queue.length) {
+        const local = pickLocalRandom();
+        if (local) queue.push(local);
+      }
     }
-    // if queue still empty after trying all mix sources, hard fallback: local random
-    if (!queue.length) {
-      const local = pickLocalRandom();
-      if (local) queue.push(local);
-    }
+    saveState();
+  } finally {
+    filling = false;
   }
-  saveState();
 }
 
 export async function handleRequest(prompt: string): Promise<DirectorState> {
   state.stats.requests++;
   const plan = await planFromPrompt(prompt);
 
-  // If first immediate item matches a local episode request, use episode memory
   clearQueue();
-  enqueue(plan.immediate, true);
-  enqueue(plan.next);
+  enqueue(plan.immediate, false, true);
+  enqueue(plan.next, false, false);
 
   lastRequest = { prompt, note: plan.note, at: Date.now() };
   autopilot = false;
   saveState();
   return getState();
-}
-
-export function channelPrompt(channelId: string): string | null {
-  const ch = CHANNELS.find((c) => c.id === channelId);
-  return ch ? ch.prompt : null;
 }
 
 export function stats() {

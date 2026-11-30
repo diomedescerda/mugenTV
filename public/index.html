@@ -6,56 +6,113 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#0a0a0f">
-<title>無限テレビ</title>
+<title>無限テレビ — 24/7 Japanese Stream</title>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
 <style>
-  :root { --bg:#0a0a0f; --panel:#141420; --accent:#ff4d6d; --text:#e8e8f0; --dim:#8888a0; }
+  :root { --bg:#0a0a0f; --panel:#141420; --panel2:#1c1c2c; --accent:#ff4d6d; --text:#e8e8f0; --dim:#8888a0; }
   * { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
-  body { background:var(--bg); color:var(--text); font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif; min-height:100vh; padding-bottom:40px; }
-  header { display:flex; align-items:center; justify-content:space-between; padding:14px 16px; border-bottom:1px solid #222; position:sticky; top:0; background:rgba(10,10,15,.92); backdrop-filter:blur(10px); z-index:10; }
+  body { background:var(--bg); color:var(--text); font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif; min-height:100vh; padding-bottom:48px; }
+  header { display:flex; align-items:center; justify-content:space-between; padding:12px 16px; border-bottom:1px solid #222; position:sticky; top:0; background:rgba(10,10,15,.92); backdrop-filter:blur(10px); z-index:10; }
   header h1 { font-size:1.15rem; letter-spacing:.08em; } header h1 span { color:var(--accent); }
-  .status { font-size:.72rem; color:var(--dim); text-align:right; line-height:1.3; }
+  .status { font-size:.72rem; color:var(--dim); text-align:right; line-height:1.35; }
   .nowdot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--accent); margin-right:4px; animation:pulse 1.6s infinite; }
   @keyframes pulse { 50% { opacity:.35; } }
-  main { padding:14px 14px 0; max-width:760px; margin:0 auto; }
-  video { width:100%; aspect-ratio:16/9; background:#000; border-radius:12px; }
-  .actions { display:flex; gap:8px; margin:10px 0 6px; }
-  button { background:var(--panel); border:1px solid #2a2a3a; color:var(--text); padding:10px 16px; border-radius:10px; font-size:.95rem; cursor:pointer; transition:.15s; }
-  button:active { transform:scale(.96); background:#22223a; }
+  main { padding:12px 14px 0; max-width:780px; margin:0 auto; }
+  video { width:100%; aspect-ratio:16/9; background:#000; border-radius:12px; display:block; }
+
+  /* Now Playing + Scrubber */
+  .now-card { background:var(--panel); border:1px solid #262638; border-radius:12px; padding:12px; margin-top:10px; }
+  .now-top { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+  .badge { font-size:.68rem; font-weight:700; padding:2px 7px; border-radius:5px; background:#2a2a3d; color:#ccc; text-transform:uppercase; flex-shrink:0; }
+  .badge.bili { background:#00a1d633; color:#4dd2ff; }
+  .badge.youtube { background:#ff000033; color:#ff7777; }
+  .badge.local { background:#2ecc7133; color:#58d68d; }
+  .badge.live { background:#ff4d6d33; color:#ff4d6d; }
+  .now-title { font-size:.92rem; font-weight:600; line-height:1.35; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .scrub-row { display:flex; align-items:center; gap:10px; margin-top:6px; }
+  .time-lbl { font-size:.75rem; font-variant-numeric:tabular-nums; color:var(--dim); min-width:44px; }
+  .time-lbl.right { text-align:right; }
+  input[type=range] { flex:1; accent-color:var(--accent); height:6px; cursor:pointer; }
+
+  /* Transport & Seek Controls */
+  .transport { display:grid; grid-template-columns:repeat(6,1fr); gap:6px; margin-top:10px; }
+  button { background:var(--panel); border:1px solid #2a2a3a; color:var(--text); padding:10px 8px; border-radius:10px; font-size:.86rem; cursor:pointer; transition:.15s; font-weight:500; }
+  button:hover { background:var(--panel2); }
+  button:active { transform:scale(.96); background:#25253c; }
   button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  button:disabled { opacity:.4; pointer-events:none; }
+
+  .mode-bar { display:flex; gap:8px; margin-top:8px; }
+  .mode-bar button { flex:1; padding:9px 10px; font-size:.84rem; }
+
   form.search { display:flex; gap:8px; margin:12px 0; }
-  input[type=text] { flex:1; background:var(--panel); border:1px solid #2a2a3a; color:var(--text); padding:12px 14px; border-radius:10px; font-size:1rem; outline:none; }
+  input[type=text] { flex:1; background:var(--panel); border:1px solid #2a2a3a; color:var(--text); padding:12px 14px; border-radius:10px; font-size:.95rem; outline:none; }
   input[type=text]:focus { border-color:var(--accent); }
+  form.search button { padding:12px 18px; }
+
   .channels { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin:12px 0; }
-  .channels button { display:flex; flex-direction:column; align-items:center; gap:4px; padding:12px 4px; font-size:.8rem; border-radius:12px; }
-  .channels button span { font-size:1.35rem; }
-  h2 { font-size:.8rem; color:var(--dim); text-transform:uppercase; letter-spacing:.1em; margin:18px 0 8px; }
-  .queue-item { display:flex; gap:10px; padding:10px; background:var(--panel); border-radius:10px; margin-bottom:6px; align-items:center; }
-  .queue-item .src { font-size:.65rem; padding:2px 6px; border-radius:4px; background:#2a2a3a; color:#aaa; flex-shrink:0; text-transform:uppercase; }
-  .queue-item .t { font-size:.85rem; line-height:1.35; overflow:hidden; text-overflow:ellipsis; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
-  .queue-item.now { border:1px solid var(--accent); }
+  .channels button { display:flex; flex-direction:column; align-items:center; gap:4px; padding:11px 4px; font-size:.78rem; border-radius:12px; }
+  .channels button span { font-size:1.3rem; }
+
+  .sec-hdr { display:flex; align-items:center; justify-content:space-between; margin:16px 0 8px; }
+  h2 { font-size:.78rem; color:var(--dim); text-transform:uppercase; letter-spacing:.08em; }
+  .hint { font-size:.72rem; color:var(--dim); }
+
+  .queue-item { display:flex; gap:10px; padding:10px; background:var(--panel); border:1px solid transparent; border-radius:10px; margin-bottom:6px; align-items:center; cursor:pointer; transition:.12s; }
+  .queue-item:hover { border-color:#3a3a52; background:var(--panel2); }
+  .queue-item .t { font-size:.85rem; line-height:1.35; flex:1; overflow:hidden; text-overflow:ellipsis; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+  .queue-item .dur { font-size:.72rem; color:var(--dim); font-variant-numeric:tabular-nums; flex-shrink:0; }
+  .queue-item .del { background:transparent; border:none; color:var(--dim); padding:4px 8px; font-size:.85rem; border-radius:6px; flex-shrink:0; }
+  .queue-item .del:hover { background:#ff4d6d22; color:var(--accent); }
   .note { font-size:.78rem; color:var(--dim); margin-top:8px; font-style:italic; }
-  .toast { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); background:var(--accent); color:#fff; padding:10px 20px; border-radius:24px; font-size:.85rem; opacity:0; transition:.25s; pointer-events:none; z-index:20; }
+  .toast { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); background:var(--accent); color:#fff; padding:10px 20px; border-radius:24px; font-size:.85rem; opacity:0; transition:.22s; pointer-events:none; z-index:20; box-shadow:0 4px 16px rgba(0,0,0,.45); }
   .toast.show { opacity:1; }
 </style>
 </head>
 <body>
 <header>
   <h1>無限<span>テレビ</span></h1>
-  <div class="status"><span class="nowdot"></span>生放送中<br><span id="stats"></span></div>
+  <div class="status"><span class="nowdot"></span>生放送中 (日本語のみ)<br><span id="stats"></span></div>
 </header>
 <main>
   <video id="player" playsinline controls autoplay muted></video>
-  <div class="actions">
-    <button class="primary" id="unmute">🔊 音声 ON</button>
-    <button id="skip">⏭️ 次 (Next)</button>
-    <button id="radio">🎧 Radio Only</button>
+
+  <div class="now-card">
+    <div class="now-top">
+      <span class="badge" id="nowBadge">LIVE</span>
+      <div class="now-title" id="nowTitle">読み込み中...</div>
+    </div>
+    <div class="scrub-row">
+      <span class="time-lbl" id="curTime">00:00</span>
+      <input type="range" id="scrubber" min="0" max="100" value="0">
+      <span class="time-lbl right" id="totTime">--:--</span>
+    </div>
+    <div class="transport">
+      <button id="btnPrev" title="前の動画へ">⏮️ 前</button>
+      <button id="btnBack15" title="15秒戻す">⏪ -15s</button>
+      <button id="btnFwd30" title="30秒進む">⏩ +30s</button>
+      <button id="btnFwd90" title="OPスキップ (90秒)">⏭️ +90s</button>
+      <button id="btnFwd5m" title="5分進む">⏩ +5m</button>
+      <button class="primary" id="btnSkip" title="次の動画へ">⏭️ 次へ</button>
+    </div>
+    <div class="mode-bar">
+      <button class="primary" id="unmute">🔊 音声 ON</button>
+      <button id="syncLive">⚡ 最新位置に同期</button>
+      <button id="radio">🎧 ラジオモード</button>
+    </div>
   </div>
+
   <form class="search" id="form">
-    <input type="text" id="q" placeholder="何が見たい？ e.g. 90s movie / gaki no tsukai" autocomplete="off">
+    <input type="text" id="q" placeholder="何が見たい？ (例: movie from the 90s / atarashii gakko tv / ippo 15)" autocomplete="off">
     <button class="primary" type="submit">再生</button>
   </form>
+
   <div class="channels" id="channels"></div>
-  <h2>Now Playing / Queue</h2>
+
+  <div class="sec-hdr">
+    <h2>Up Next (タップで即再生)</h2>
+    <span class="hint" id="queueCount"></span>
+  </div>
   <div id="queue"></div>
   <div class="note" id="note"></div>
 </main>
@@ -63,90 +120,291 @@
 <script>
 const $ = (s) => document.querySelector(s);
 const player = $("#player");
+const scrubber = $("#scrubber");
 let hls = null, radioMode = false;
+let playback = { positionSec: 0, durationSec: null, canSeek: false, isLive: false, runId: 0 };
+let lastRunId = 0;
+let isDraggingScrub = false;
 
 function toast(msg) {
   const t = $("#toast");
   t.textContent = msg;
   t.classList.add("show");
-  setTimeout(() => t.classList.remove("show"), 2200);
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => t.classList.remove("show"), 2400);
+}
+
+function fmtTime(sec) {
+  if (sec == null || isNaN(sec) || sec < 0) return "--:--";
+  sec = Math.floor(sec);
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
 function srcBadge(s) {
-  return {local:"LOCAL", youtube:"YT", bilibili:"bili", live:"LIVE", archive:"archive"}[s] || s;
+  return { local: "LOCAL", youtube: "YOUTUBE", bilibili: "BILI", live: "LIVE", archive: "ARCHIVE" }[s] || s || "TV";
+}
+
+function jumpToLiveEdge() {
+  try {
+    if (hls && hls.liveSyncPosition) {
+      player.currentTime = hls.liveSyncPosition;
+    } else if (player.seekable && player.seekable.length > 0) {
+      const end = player.seekable.end(player.seekable.length - 1);
+      if (end > 1) player.currentTime = Math.max(0, end - 1.5);
+    }
+    player.play().catch(() => {});
+  } catch {}
 }
 
 function playStream() {
-  const url = radioMode ? "/audio.m3u8" : "/live.m3u8";
+  const url = (radioMode ? "/audio.m3u8" : "/live.m3u8") + "?t=" + Date.now();
   if (hls) { hls.destroy(); hls = null; }
-  if (player.canPlayType("application/vnd.apple.mpegurl")) {
+  if (window.Hls && Hls.isSupported()) {
+    hls = new Hls({
+      liveSyncDurationCount: 2,
+      liveMaxLatencyDurationCount: 5,
+      liveDurationInfinity: true,
+      maxBufferLength: 10,
+      backBufferLength: 4,
+    });
+    hls.loadSource(url);
+    hls.attachMedia(player);
+    hls.on(Hls.Events.MANIFEST_PARSED, () => player.play().catch(() => {}));
+    hls.on(Hls.Events.ERROR, (_e, data) => {
+      if (data.fatal) {
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+        else setTimeout(playStream, 1500);
+      }
+    });
+  } else if (player.canPlayType("application/vnd.apple.mpegurl")) {
     player.src = url;
-    player.play().catch(()=>{});
-  } else {
-    const s = document.createElement("script");
-    s.src = "https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js";
-    s.onload = () => {
-      hls = new Hls({ liveDurationInfinity: true });
-      hls.loadSource(url);
-      hls.attachMedia(player);
-      hls.on(Hls.Events.MANIFEST_PARSED, () => player.play().catch(()=>{}));
-    };
-    document.head.appendChild(s);
+    player.play().catch(() => {});
   }
 }
 
-$("#unmute").onclick = () => { player.muted = false; player.volume = 1; toast("音声 ON"); };
-$("#skip").onclick = async () => { await fetch("/api/skip", {method:"POST"}); toast("⏭️ skipping..."); };
-$("#radio").onclick = () => { radioMode = !radioMode; playStream(); toast(radioMode ? "🎧 Radio mode (audio only)" : "📺 Full TV mode"); };
+function scheduleLiveResync() {
+  setTimeout(() => {
+    playStream();
+    refresh();
+  }, 2300);
+}
+
+$("#unmute").onclick = () => {
+  player.muted = false;
+  player.volume = 1;
+  player.play().catch(() => {});
+  $("#unmute").textContent = "🔊 音声 ON ✓";
+  toast("音声 ON");
+};
+
+$("#syncLive").onclick = () => {
+  playStream();
+  toast("⚡ 最新位置に同期しました");
+};
+
+$("#radio").onclick = () => {
+  radioMode = !radioMode;
+  $("#radio").textContent = radioMode ? "📺 テレビモードへ" : "🎧 ラジオモード";
+  playStream();
+  toast(radioMode ? "🎧 ラジオモード (音声のみ)" : "📺 テレビモード (映像+音声)");
+};
+
+$("#btnPrev").onclick = async () => {
+  toast("⏮️ 前の動画に戻ります...");
+  const res = await (await fetch("/api/prev", { method: "POST" })).json();
+  if (res.ok) { renderState(res); scheduleLiveResync(); }
+  else toast("履歴がありません");
+};
+
+$("#btnSkip").onclick = async () => {
+  toast("⏭️ 次の動画へスキップ中...");
+  const res = await (await fetch("/api/skip", { method: "POST" })).json();
+  renderState(res);
+  scheduleLiveResync();
+};
+
+async function doSeek(payload, label) {
+  toast(`⏩ ${label}...`);
+  const res = await (
+    await fetch("/api/seek", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    })
+  ).json();
+  if (res.ok) {
+    renderState(res);
+    scheduleLiveResync();
+  } else {
+    toast(res.error || "シークできません");
+  }
+}
+
+$("#btnBack15").onclick = () => doSeek({ deltaSec: -15 }, "-15秒");
+$("#btnFwd30").onclick = () => doSeek({ deltaSec: 30 }, "+30秒");
+$("#btnFwd90").onclick = () => doSeek({ deltaSec: 90 }, "+90秒 (OPスキップ)");
+$("#btnFwd5m").onclick = () => doSeek({ deltaSec: 300 }, "+5分");
+
+scrubber.oninput = () => {
+  isDraggingScrub = true;
+  $("#curTime").textContent = fmtTime(Number(scrubber.value));
+};
+scrubber.onchange = () => {
+  const target = Number(scrubber.value);
+  isDraggingScrub = false;
+  doSeek({ positionSec: target }, fmtTime(target) + " へ移動");
+};
 
 $("#form").onsubmit = async (e) => {
   e.preventDefault();
   const q = $("#q").value.trim();
   if (!q) return;
-  toast("🔍 " + q + " ...");
+  toast("🔍 検索中: " + q + " ...");
   const res = await fetch("/api/request", {
     method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({prompt: q}),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt: q }),
   });
-  if (res.ok) { toast("📺 switching to: " + q); setTimeout(refresh, 1500); }
+  if (res.ok) {
+    const data = await res.json();
+    $("#q").value = "";
+    toast("📺 再生開始: " + (data.queue?.[0]?.title || data.now?.title || q).slice(0, 30));
+    renderState(data);
+    scheduleLiveResync();
+  }
 };
 
-async function refresh() {
-  const st = await (await fetch("/api/state")).json();
-  $("#stats").textContent = `${st.stats?.uptimeMin ?? 0}min • ${st.stats?.itemsPlayed ?? 0} played`;
-  $("#note").textContent = st.lastRequest ? `「${st.lastRequest.prompt}」 — ${st.lastRequest.note}` : "";
-
-  const el = $("#queue");
-  el.innerHTML = "";
-  const mk = (item, isNow) => {
-    if (!item) return;
-    const div = document.createElement("div");
-    div.className = "queue-item" + (isNow ? " now" : "");
-    div.innerHTML = `<span class="src">${srcBadge(item.source)}</span><span class="t">${isNow ? "▶ " : ""}${item.title}</span>`;
-    el.appendChild(div);
-  };
-  mk(st.now, true);
-  (st.queue || []).slice(0, 12).forEach((i) => mk(i, false));
+function updatePlaybackUI() {
+  const dur = playback.durationSec;
+  const pos = playback.positionSec;
+  if (playback.isLive) {
+    $("#curTime").textContent = "LIVE";
+    $("#totTime").textContent = "24/7";
+    scrubber.disabled = true;
+    scrubber.max = 100;
+    scrubber.value = 100;
+  } else {
+    scrubber.disabled = !playback.canSeek;
+    $("#curTime").textContent = fmtTime(pos);
+    $("#totTime").textContent = dur ? fmtTime(dur) : "--:--";
+    if (!isDraggingScrub) {
+      scrubber.max = dur || Math.max(pos + 600, 1800);
+      scrubber.value = pos;
+    }
+  }
 }
 
-const CHV = {"omakase":"📺","variety":"😂","anime":"🌸","movie":"🎬","live":"🔴","music":"🎵"};
-const CHL = {"omakase":"おまかせ","variety":"バラエティ","anime":"アニメ","movie":"映画","live":"生放送","music":"音楽"};
+setInterval(() => {
+  if (playback.canSeek && !playback.isLive && !isDraggingScrub) {
+    playback.positionSec += 1;
+    if (playback.durationSec && playback.positionSec > playback.durationSec) {
+      playback.positionSec = playback.durationSec;
+    }
+    updatePlaybackUI();
+  }
+}, 1000);
+
+function renderState(st) {
+  if (!st) return;
+  $("#stats").textContent = `${st.stats?.uptimeMin ?? 0}分稼働 • ${st.stats?.itemsPlayed ?? 0}本再生`;
+  $("#note").textContent = st.lastRequest ? `リクエスト「${st.lastRequest.prompt}」 — ${st.lastRequest.note}` : "";
+
+  if (st.now) {
+    const b = $("#nowBadge");
+    b.textContent = srcBadge(st.now.source);
+    b.className = "badge " + (st.now.source || "");
+    $("#nowTitle").textContent = st.now.title;
+  } else {
+    $("#nowTitle").textContent = "準備中...";
+  }
+
+  if (st.playback) {
+    if (lastRunId && st.playback.runId !== lastRunId) {
+      // Broadcaster switched video or seeked — resync HLS player to live edge
+      setTimeout(jumpToLiveEdge, 1200);
+    }
+    lastRunId = st.playback.runId;
+    playback = st.playback;
+    updatePlaybackUI();
+  }
+
+  const q = st.queue || [];
+  $("#queueCount").textContent = `${q.length}本待機中`;
+  const el = $("#queue");
+  el.innerHTML = "";
+  q.slice(0, 14).forEach((item, idx) => {
+    const div = document.createElement("div");
+    div.className = "queue-item";
+    div.title = "タップして今すぐ再生";
+    div.innerHTML = `
+      <span class="badge ${item.source}">${srcBadge(item.source)}</span>
+      <span class="t">${item.title}</span>
+      <span class="dur">${item.isLive ? "LIVE" : item.duration ? fmtTime(item.duration) : ""}</span>
+      <button class="del" title="キューから削除">✕</button>
+    `;
+    div.onclick = async (ev) => {
+      if (ev.target.closest(".del")) {
+        ev.stopPropagation();
+        const r = await (
+          await fetch("/api/remove", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ index: idx }),
+          })
+        ).json();
+        renderState(r);
+        return;
+      }
+      toast("▶ 切り替え中: " + item.title.slice(0, 28));
+      const r = await (
+        await fetch("/api/jump", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ index: idx }),
+        })
+      ).json();
+      renderState(r);
+      scheduleLiveResync();
+    };
+    el.appendChild(div);
+  });
+}
+
+async function refresh() {
+  try {
+    const st = await (await fetch("/api/state")).json();
+    renderState(st);
+  } catch {}
+}
+
+const CHV = { omakase: "📺", variety: "😂", anime: "🌸", movie: "🎬", live: "🔴", music: "🎵" };
+const CHL = { omakase: "おまかせ", variety: "バラエティ", anime: "アニメ", movie: "映画", live: "生放送", music: "音楽・出演" };
 const ch = $("#channels");
 Object.keys(CHV).forEach((id) => {
   const b = document.createElement("button");
   b.innerHTML = `<span>${CHV[id]}</span>${CHL[id]}`;
   b.onclick = async () => {
-    toast(CHL[id] + " に切り替え中...");
-    await fetch("/api/channel", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({id})});
-    setTimeout(refresh, 1200);
+    toast(CHL[id] + " チャンネルに切り替え中...");
+    const r = await (
+      await fetch("/api/channel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      })
+    ).json();
+    renderState(r);
+    scheduleLiveResync();
   };
   ch.appendChild(b);
 });
 
 playStream();
 refresh();
-setInterval(refresh, 8000);
+setInterval(refresh, 4000);
 </script>
 </body>
 </html>
